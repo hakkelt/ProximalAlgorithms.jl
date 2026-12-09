@@ -57,7 +57,8 @@ See also: [`ADMM`](@ref).
   - `SpectralRadiusApproximationPenalty(rho; tau=10.0)`: adaptive penalty sequence based on spectral radius approximation [4]
   Note: rho can be specified either as the `rho` parameter or within the penalty sequence constructor, but not both.
 - `threaded=true`: run the per-regularizer loops (the adjoint accumulation of the x-update and
-  the whole z/y-update) over `Threads.@threads`. Set it to `false` from a caller that is
+  the whole z/y-update) over Julia's threads, each block with its share of them
+  (`NestedThreading.@budgeted_threads`). Set it to `false` from a caller that is
   already threading at a coarser level — nested threading regions oversubscribe rather than
   speed anything up. With a single regularizer block there is nothing to spread and the loops
   stay serial either way.
@@ -306,6 +307,26 @@ function ADMMState(iter::ADMMIteration{R,Tx}) where {R,Tx}
 	return ADMMState(x, u, z, z_old, rᵏ, sᵏ, tempˣ, Bx, Δx_norm, rᵏ_norm, sᵏ_norm, ϵᵖʳⁱ, ϵᵈᵘᵃ, cg_state, cg_operator, 0)
 end
 
+# Run `body(i)` for every regularizer block, threaded or not as `iter.threaded` says. Both
+# per-block loops of one ADMM iteration are independent across blocks, so either is safe to
+# thread; a caller that is already threading at a coarser level passes `threaded = false`,
+# since nested threading regions oversubscribe rather than speed anything up. The threaded loop
+# gives each block its share of the threads, so the threaded libraries a block's operator and
+# proximal mapping call run within it. A single block never gets a threading scope, because
+# there is nothing to spread; its libraries keep the caller's threads.
+function foreach_block(body, iter)
+	if length(iter.g) > 1 && iter.threaded
+		NestedThreading.@budgeted_threads for i in eachindex(iter.g)
+			body(i)
+		end
+	else
+		for i in eachindex(iter.g)
+			body(i)
+		end
+	end
+	return nothing
+end
+
 """
 	Base.iterate(iter::ADMMIteration, state::ADMMState=ADMMState(iter))
 
@@ -363,24 +384,6 @@ formulas.
 
 The function returns the updated state, allowing the ADMM algorithm to proceed iteratively until convergence.
 """
-# Run `body(i)` for every regularizer block, threaded or not as `iter.threaded` says. Both
-# per-block loops of one ADMM iteration are independent across blocks, so either is safe to
-# thread; a caller that is already threading at a coarser level passes `threaded = false`,
-# since nested threading regions oversubscribe rather than speed anything up. A single block
-# never gets a threading scope, because there is nothing to spread.
-function foreach_block(body, iter)
-	if length(iter.g) > 1 && iter.threaded
-		Threads.@threads for i in eachindex(iter.g)
-			body(i)
-		end
-	else
-		for i in eachindex(iter.g)
-			body(i)
-		end
-	end
-	return nothing
-end
-
 function Base.iterate(iter::ADMMIteration, state=ADMMState(iter))
 	# Get current rho values. `rho` aliases `iter.penalty_sequence.rho` and is mutated in place,
 	# so `state.cg_operator` (an `ADMMNormalOp` holding that same vector) always sees the current
