@@ -58,7 +58,7 @@ See also: [`ADMM`](@ref).
   linear system has fallen to `cg_tol` times its value at the warm start (the previous `x`)
 - `cg_maxit=100`: maximum CG iterations
 - `y0=nothing`: initial dual variables
-- `z0=nothing`: initial auxiliary variables
+- `z0=nothing`: initial auxiliary variables; by default `Bᵢ * x0`, so a warm start `x0` is kept
 - `penalty_sequence=nothing`: penalty sequence for adaptive rho updating. The following options are available:
   - `FixedPenalty(rho)`: fixed penalty sequence with specified rho values
   - `ResidualBalancingPenalty(rho; mu=10.0, tau=2.0)`: adaptive penalty sequence based on residual balancing [2]
@@ -212,9 +212,14 @@ function prepare_initial_duals(::Val{N}, B, x0, y0, z0) where {N}
 		throw(ArgumentError("z0 must have the same length as g"))
 	end
 	if isnothing(z0)
-		z0 = ntuple(i -> allocate_output(B[i], x0), N)
-		for z_ in z0
-			fill!(z_, 0)
+		# zᵢ = Bᵢ x0: the first x-update starts from a consistent split and keeps a warm start
+		# (zᵢ = 0 would make it solve (AᴴA + ∑ᵢ ρᵢ BᵢᴴBᵢ) x = Aᴴb and leave x0). For x0 = 0, z0 = 0.
+		# The buffer is kept rather than `mul!`'s return value, which an operator need not return,
+		# so z0 has the type of y0.
+		z0 = ntuple(N) do i
+			z = allocate_output(B[i], x0)
+			mul!(z, B[i], x0)
+			return z
 		end
 	end
 	return y0, z0
