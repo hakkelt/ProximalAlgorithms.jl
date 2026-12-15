@@ -50,7 +50,8 @@ See also: [`ADMM`](@ref).
   linear system has fallen to `cg_tol` times its value at the warm start (the previous `x`)
 - `cg_maxit=100`: maximum CG iterations
 - `y0=nothing`: initial dual variables
-- `z0=nothing`: initial auxiliary variables
+- `z0=nothing`: initial auxiliary variables; by default `proxᵢ(Bᵢ x0 + y0ᵢ)` with step `1/ρᵢ`, the
+  z-update applied to the start, so a warm start `x0` is kept
 - `penalty_sequence=nothing`: penalty sequence for adaptive rho updating. The following options are available:
   - `FixedPenalty(rho)`: fixed penalty sequence with specified rho values
   - `ResidualBalancingPenalty(rho; mu=10.0, tau=2.0)`: adaptive penalty sequence based on residual balancing [2]
@@ -110,6 +111,7 @@ function ADMMIteration(;
 			throw(ArgumentError("rho must have the same length as g"))
 		end
 	end
+	z0_default = isnothing(z0)
 	y0, z0 = prepare_initial_duals(Val(length(g)), B, x0, y0, z0)
 
 	AHb = isnothing(A) ? nothing : A' * b
@@ -149,9 +151,22 @@ function ADMMIteration(;
 		reinstantiate_penalty_sequence(penalty_sequence, R, final_rho)
 	end
 
+	z0_default && prox_initial_split!(z0, g, y0, ps.rho)
+
 	return ADMMIteration(
 		x0, A, b, AHb, g, B, P, P_is_inverse, R(cg_tol), cg_maxit, y0, z0, ps, threaded
 	)
+end
+
+# zᵢ ← prox_{gᵢ/ρᵢ}(zᵢ + yᵢ) for zᵢ = Bᵢ x0: the z-update of an iteration, applied to the start.
+# Bᵢ x0 itself is a point gᵢ may score poorly (aliasing in the start image is far from sparse
+# under a TV or low-rank prior), and the first x-update is pulled towards it.
+function prox_initial_split!(z, g, y, rho)
+	for i in eachindex(g)
+		v = z[i] .+ y[i]
+		prox!(z[i], g[i], v, 1 / rho[i])
+	end
+	return z
 end
 
 function prepare_g(g)
@@ -190,9 +205,14 @@ function prepare_initial_duals(::Val{N}, B, x0, y0, z0) where {N}
 		throw(ArgumentError("z0 must have the same length as g"))
 	end
 	if isnothing(z0)
-		z0 = ntuple(i -> allocate_output(B[i], x0), N)
-		for z_ in z0
-			fill!(z_, 0)
+		# zᵢ = Bᵢ x0 here; the constructor then applies the z-update to it (`prox_initial_split!`).
+		# The first x-update so starts near x0 and keeps a warm start (zᵢ = 0 would make it solve
+		# (AᴴA + ∑ᵢ ρᵢ BᵢᴴBᵢ) x = Aᴴb and leave x0). The buffer is kept rather than `mul!`'s return
+		# value, which an operator need not return, so z0 has the type of y0.
+		z0 = ntuple(N) do i
+			z = allocate_output(B[i], x0)
+			mul!(z, B[i], x0)
+			return z
 		end
 	end
 	return y0, z0
